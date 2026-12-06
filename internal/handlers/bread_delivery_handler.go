@@ -97,14 +97,16 @@ func (h *BreadDeliveryHandler) List(c *gin.Context) {
     if date == "" {
         date = time.Now().Format("2006-01-02")
     }
-    if _, err := time.Parse("2006-01-02", date); err != nil {
+    parsedDay, err := time.Parse("2006-01-02", date)
+    if err != nil {
         fail(c, http.StatusBadRequest, "Geçersiz tarih.")
         return
     }
+    nextDay := parsedDay.AddDate(0, 0, 1).Format("2006-01-02")
 
     var rows []models.StockMovement
     if err := h.DB.Preload("Product").
-        Where("movement_date >= ? AND movement_date < ? AND type = ? AND note LIKE ?", date, func() string { d, _ := time.Parse("2006-01-02", date); return d.AddDate(0, 0, 1).Format("2006-01-02") }(), "in", breadDeliveryPrefix+"%").
+        Where("movement_date >= ? AND movement_date < ? AND type = ? AND note LIKE ?", date, nextDay, "in", breadDeliveryPrefix+"%").
         Order("id desc").Find(&rows).Error; err != nil {
         handleDBError(c, err)
         return
