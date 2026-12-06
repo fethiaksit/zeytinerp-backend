@@ -28,6 +28,7 @@ func TestBreadDeliveryCashierAndStockIntegration(t *testing.T) {
     api.Use(middleware.AuthRequired("bread-test"))
     handler := NewBreadDeliveryHandler(db)
     api.GET("/bread-deliveries", handler.List)
+    api.PUT("/bread-deliveries/products/:id/price", middleware.RequireRole("admin", "cashier", "warehouse"), handler.UpdatePurchasePrice)
     api.GET("/bread-deliveries/products", handler.Products)
     api.POST("/bread-deliveries", middleware.RequireRole("admin", "cashier", "warehouse"), handler.Create)
     api.PUT("/bread-deliveries/:id", middleware.RequireRole("admin", "cashier", "warehouse"), handler.Update)
@@ -90,6 +91,16 @@ func TestBreadDeliveryCashierAndStockIntegration(t *testing.T) {
     if len(productList.Data) != 1 || productList.Data[0].ID != bread.ID {
         t.Fatalf("unexpected bread products: %s", res.Body.String())
     }
+    pricePath := "/api/bread-deliveries/products/"+decimal.NewFromInt(int64(bread.ID)).String()+"/price"
+    if res := call(http.MethodPut, pricePath, viewerToken, map[string]interface{}{"unit_price":"12.50"}); res.Code != http.StatusForbidden { t.Fatalf("viewer price change: %d", res.Code) }
+    if res := call(http.MethodPut, pricePath, cashierToken, map[string]interface{}{"unit_price":"12.50"}); res.Code != http.StatusOK { t.Fatalf("price update: %d %s", res.Code, res.Body.String()) }
+    if err := db.First(&bread, bread.ID).Error; err != nil || !bread.PurchasePrice.Equal(decimal.NewFromFloat(12.5)) { t.Fatalf("default price not saved: %v", err) }
+    var oldReceipt models.StockMovement
+    if err := db.First(&oldReceipt, created.Data.ID).Error; err != nil || !oldReceipt.UnitPrice.Equal(decimal.NewFromFloat(11.5)) { t.Fatalf("historical price changed: %v", err) }
+    res = call(http.MethodPost, "/api/bread-deliveries", cashierToken, map[string]interface{}{"ProductID":bread.ID,"DeliveryDate":"2026-12-07","Quantity":2})
+    if res.Code != http.StatusCreated { t.Fatalf("default price receipt: %d %s", res.Code, res.Body.String()) }
+    var receipt struct { Data struct { Total decimal.Decimal `json:"total_amount"` } }
+    if err := json.Unmarshal(res.Body.Bytes(), &receipt); err != nil || !receipt.Data.Total.Equal(decimal.NewFromInt(25)) { t.Fatalf("default total wrong: %s", res.Body.String()) }
     // A cashier cannot change a normal POS/warehouse stock movement through the bread endpoint.
     unrelated := models.StockMovement{ProductID: bread.ID, MovementDate: bread.CreatedAt, Type: "in", Quantity: decimal.NewFromInt(2), Note: "Normal stok"}
     if err := db.Create(&unrelated).Error; err != nil { t.Fatal(err) }

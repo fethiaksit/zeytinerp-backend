@@ -124,6 +124,37 @@ func (h *BreadDeliveryHandler) Products(c *gin.Context) {
     ok(c, products)
 }
 
+// UpdatePurchasePrice changes the default for future receipts, not historical movements.
+func (h *BreadDeliveryHandler) UpdatePurchasePrice(c *gin.Context) {
+    id, valid := parseID(c)
+    if !valid { return }
+    var req struct {
+        UnitPrice *decimal.Decimal `json:"unit_price"`
+    }
+    if err := c.ShouldBindJSON(&req); err != nil || req.UnitPrice == nil {
+        fail(c, http.StatusBadRequest, "Birim alış fiyatı zorunludur.")
+        return
+    }
+    if req.UnitPrice.LessThanOrEqual(decimal.Zero) || req.UnitPrice.GreaterThan(decimal.NewFromInt(9999999999)) || !req.UnitPrice.Equal(req.UnitPrice.Round(2)) {
+        fail(c, http.StatusBadRequest, "Pozitif ve en fazla iki ondalık basamaklı bir fiyat giriniz.")
+        return
+    }
+    var product models.Product
+    if err := h.DB.First(&product, id).Error; err != nil {
+        handleDBError(c, err)
+        return
+    }
+    if !product.IsActive || !isBreadProduct(product) {
+        fail(c, http.StatusBadRequest, "Yalnızca aktif ekmek ürünlerinin fiyatı değiştirilebilir.")
+        return
+    }
+    if err := h.DB.Model(&product).Update("purchase_price", *req.UnitPrice).Error; err != nil {
+        handleDBError(c, err)
+        return
+    }
+    ok(c, gin.H{"id": product.ID, "name": breadProductLabel(product), "purchase_price": *req.UnitPrice})
+}
+
 func (h *BreadDeliveryHandler) List(c *gin.Context) {
     date := c.Query("date")
     if date == "" {
@@ -173,6 +204,10 @@ func (h *BreadDeliveryHandler) Create(c *gin.Context) {
     unitPrice := product.PurchasePrice
     if req.UnitPrice != nil {
         unitPrice = *req.UnitPrice
+    }
+    if unitPrice.LessThanOrEqual(decimal.Zero) {
+        fail(c, http.StatusBadRequest, "Önce ekmeğin alış fiyatını belirleyiniz.")
+        return
     }
     movement := models.StockMovement{
         ProductID: product.ID,
