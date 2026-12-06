@@ -56,7 +56,7 @@ func TestBreadDeliveryCashierAndStockIntegration(t *testing.T) {
         return res
     }
 
-    create := map[string]interface{}{"ProductID": bread.ID, "DeliveryDate": "2026-12-06", "Quantity": 20, "Note": "Sabah"}
+    create := map[string]interface{}{"ProductID": bread.ID, "DeliveryDate": "2026-12-06", "Quantity": 20, "unit_price": "10.25", "Note": "Sabah"}
     if res := call(http.MethodPost, "/api/bread-deliveries", viewerToken, create); res.Code != http.StatusForbidden {
         t.Fatalf("viewer must not create, got %d", res.Code)
     }
@@ -71,7 +71,7 @@ func TestBreadDeliveryCashierAndStockIntegration(t *testing.T) {
     stock, err := services.ProductStock(db, bread.ID)
     if err != nil || !stock.Equal(decimal.NewFromInt(20)) { t.Fatalf("created stock: %s %v", stock, err) }
 
-    change := map[string]interface{}{"Quantity": 14, "Note": "Sayım düzeltmesi"}
+    change := map[string]interface{}{"Quantity": 14, "unit_price": "11.50", "Note": "Sayım düzeltmesi"}
     res = call(http.MethodPut, "/api/bread-deliveries/"+decimal.NewFromInt(int64(created.Data.ID)).String(), cashierToken, change)
     if res.Code != http.StatusOK { t.Fatalf("update failed: %d %s", res.Code, res.Body.String()) }
     stock, err = services.ProductStock(db, bread.ID)
@@ -79,9 +79,9 @@ func TestBreadDeliveryCashierAndStockIntegration(t *testing.T) {
 
     res = call(http.MethodGet, "/api/bread-deliveries?date=2026-12-06", cashierToken, nil)
     if res.Code != http.StatusOK { t.Fatalf("list failed: %d", res.Code) }
-    var listed struct { Data []struct { Quantity int64; Note string } }
+    var listed struct { Data []struct { Quantity int64; Note string; UnitPrice decimal.Decimal `json:"unit_price"`; TotalAmount decimal.Decimal `json:"total_amount"` } }
     if err := json.Unmarshal(res.Body.Bytes(), &listed); err != nil { t.Fatal(err) }
-    if len(listed.Data) != 1 || listed.Data[0].Quantity != 14 || listed.Data[0].Note != "Sayım düzeltmesi" {
+    if len(listed.Data) != 1 || listed.Data[0].Quantity != 14 || listed.Data[0].Note != "Sayım düzeltmesi" || !listed.Data[0].UnitPrice.Equal(decimal.NewFromFloat(11.5)) || !listed.Data[0].TotalAmount.Equal(decimal.NewFromInt(161)) {
         t.Fatalf("unexpected list: %s", res.Body.String())
     }
     res = call(http.MethodGet, "/api/bread-deliveries/products", cashierToken, nil)

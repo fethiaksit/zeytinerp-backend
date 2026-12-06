@@ -24,6 +24,7 @@ type breadDeliveryInput struct {
     ProductID uint
     DeliveryDate string
     Quantity int64
+    UnitPrice *decimal.Decimal `json:"unit_price"`
     Note string
 }
 
@@ -56,6 +57,8 @@ func breadDeliveryResponse(row models.StockMovement) gin.H {
         "product_name": row.Product.Name,
         "delivery_date": row.MovementDate.Format("2006-01-02"),
         "quantity": row.Quantity.IntPart(),
+        "unit_price": row.UnitPrice,
+        "total_amount": row.UnitPrice.Mul(row.Quantity),
         "note": strings.TrimPrefix(row.Note, breadDeliveryPrefix),
         "created_at": row.CreatedAt,
     }
@@ -67,6 +70,9 @@ func validateBreadDeliveryInput(req breadDeliveryInput, requireProduct bool) (ti
     }
     if req.Quantity < 1 || req.Quantity > 100000 {
         return time.Time{}, "", errors.New("Adet 1 ile 100000 arasında olmalıdır.")
+    }
+    if req.UnitPrice != nil && (req.UnitPrice.IsNegative() || req.UnitPrice.GreaterThan(decimal.NewFromInt(9999999999)) || !req.UnitPrice.Equal(req.UnitPrice.Round(2))) {
+        return time.Time{}, "", errors.New("Birim alış fiyatı negatif olamaz ve en fazla iki ondalık basamak içerebilir.")
     }
     note := strings.TrimSpace(req.Note)
     if utf8.RuneCountInString(note) > 300 {
@@ -101,7 +107,7 @@ func (h *BreadDeliveryHandler) Products(c *gin.Context) {
         }
         // Never choose an arbitrary stock item when multiple products match.
         if len(matches) == 1 {
-            products = append(products, gin.H{"id": matches[0].ID, "name": label})
+            products = append(products, gin.H{"id": matches[0].ID, "name": label, "purchase_price": matches[0].PurchasePrice})
         } else if len(matches) > 1 {
             // Prefer a unique exact display-name match.
             var exact []models.Product
@@ -111,7 +117,7 @@ func (h *BreadDeliveryHandler) Products(c *gin.Context) {
                 }
             }
             if len(exact) == 1 {
-                products = append(products, gin.H{"id": exact[0].ID, "name": label})
+                products = append(products, gin.H{"id": exact[0].ID, "name": label, "purchase_price": exact[0].PurchasePrice})
             }
         }
     }
@@ -164,12 +170,16 @@ func (h *BreadDeliveryHandler) Create(c *gin.Context) {
         fail(c, http.StatusBadRequest, "Yalnızca aktif ekmek ürünlerine giriş yapılabilir.")
         return
     }
+    unitPrice := product.PurchasePrice
+    if req.UnitPrice != nil {
+        unitPrice = *req.UnitPrice
+    }
     movement := models.StockMovement{
         ProductID: product.ID,
         MovementDate: date,
         Type: "in",
         Quantity: decimal.NewFromInt(req.Quantity),
-        UnitPrice: product.PurchasePrice,
+        UnitPrice: unitPrice,
         Note: breadDeliveryPrefix + note,
     }
     if err := h.DB.Create(&movement).Error; err != nil {
@@ -202,9 +212,13 @@ func (h *BreadDeliveryHandler) Update(c *gin.Context) {
             First(&movement).Error; err != nil {
             return err
         }
+        if req.UnitPrice != nil {
+            movement.UnitPrice = *req.UnitPrice
+        }
         if err := tx.Model(&movement).Updates(map[string]interface{}{
             "quantity": decimal.NewFromInt(req.Quantity),
             "note": breadDeliveryPrefix + note,
+            "unit_price": movement.UnitPrice,
         }).Error; err != nil {
             return err
         }
