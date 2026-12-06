@@ -96,3 +96,20 @@ func TestBreadDeliveryCashierAndStockIntegration(t *testing.T) {
     res = call(http.MethodPut, "/api/bread-deliveries/"+decimal.NewFromInt(int64(unrelated.ID)).String(), cashierToken, change)
     if res.Code != http.StatusNotFound { t.Fatalf("unrelated movement must be protected, got %d", res.Code) }
 }
+
+func TestBreadProductLabel(t *testing.T) {
+    for name, want := range map[string]string{
+        "Normal Ekmek": "Normal Ekmek",
+        "EKMEK": "Normal Ekmek",
+        "Tam Buğday": "Tam Buğday",
+        "Tam Buğday Ekmeği": "Tam Buğday",
+        "TAM BUGDAY EKMEK": "Tam Buğday",
+        "Tost Ekmeği": "",
+        "Ekmek Kraker": "",
+        "Çavdar Ekmeği": "",
+    } {
+        if got := breadProductLabel(models.Product{Name: name}); got != want {
+            t.Errorf("%q: got %q, want %q", name, got, want)
+        }
+    }
+}

@@ -31,14 +31,22 @@ func NewBreadDeliveryHandler(db *gorm.DB) *BreadDeliveryHandler {
     return &BreadDeliveryHandler{DB: db}
 }
 
-func isBreadProduct(p models.Product) bool {
-    name := strings.ToLower(strings.TrimSpace(p.Name))
-    for _, word := range []string{"ekmek", "somun", "francala"} {
-        if strings.Contains(name, word) {
-            return true
-        }
+// Match known product names, not every product containing the word ekmek.
+func breadProductLabel(p models.Product) string {
+    name := strings.Join(strings.Fields(strings.ToLower(p.Name)), " ")
+    name = strings.NewReplacer("ğ", "g", "ı", "i", "ü", "u", "ş", "s", "ö", "o", "ç", "c").Replace(name)
+    switch name {
+    case "normal ekmek", "ekmek", "beyaz ekmek":
+        return "Normal Ekmek"
+    case "tam bugday", "tam bugday ekmek", "tam bugday ekmegi":
+        return "Tam Buğday"
+    default:
+        return ""
     }
-    return false
+}
+
+func isBreadProduct(p models.Product) bool {
+    return breadProductLabel(p) != ""
 }
 
 func breadDeliveryResponse(row models.StockMovement) gin.H {
@@ -83,10 +91,28 @@ func (h *BreadDeliveryHandler) Products(c *gin.Context) {
         handleDBError(c, err)
         return
     }
-    products := make([]gin.H, 0)
-    for _, p := range all {
-        if isBreadProduct(p) {
-            products = append(products, gin.H{"id": p.ID, "name": p.Name})
+    products := make([]gin.H, 0, 2)
+    for _, label := range []string{"Normal Ekmek", "Tam Buğday"} {
+        var matches []models.Product
+        for _, p := range all {
+            if breadProductLabel(p) == label {
+                matches = append(matches, p)
+            }
+        }
+        // Never choose an arbitrary stock item when multiple products match.
+        if len(matches) == 1 {
+            products = append(products, gin.H{"id": matches[0].ID, "name": label})
+        } else if len(matches) > 1 {
+            // Prefer a unique exact display-name match.
+            var exact []models.Product
+            for _, p := range matches {
+                if strings.EqualFold(strings.TrimSpace(p.Name), label) {
+                    exact = append(exact, p)
+                }
+            }
+            if len(exact) == 1 {
+                products = append(products, gin.H{"id": exact[0].ID, "name": label})
+            }
         }
     }
     ok(c, products)
