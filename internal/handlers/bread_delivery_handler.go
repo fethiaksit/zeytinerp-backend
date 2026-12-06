@@ -104,7 +104,7 @@ func (h *BreadDeliveryHandler) List(c *gin.Context) {
 
     var rows []models.StockMovement
     if err := h.DB.Preload("Product").
-        Where("movement_date = ? AND type = ? AND note LIKE ?", date, "in", breadDeliveryPrefix+"%").
+        Where("movement_date >= ? AND movement_date < ? AND type = ? AND note LIKE ?", date, func() string { d, _ := time.Parse("2006-01-02", date); return d.AddDate(0, 0, 1).Format("2006-01-02") }(), "in", breadDeliveryPrefix+"%").
         Order("id desc").Find(&rows).Error; err != nil {
         handleDBError(c, err)
         return
