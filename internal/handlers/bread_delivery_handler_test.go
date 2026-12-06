@@ -1,0 +1,98 @@
+package handlers
+
+import (
+    "bytes"
+    "encoding/json"
+    "net/http"
+    "net/http/httptest"
+    "testing"
+
+    "github.com/gin-gonic/gin"
+    "github.com/shopspring/decimal"
+
+    "market-erp-backend/internal/middleware"
+    "market-erp-backend/internal/models"
+    "market-erp-backend/internal/services"
+)
+
+func TestBreadDeliveryCashierAndStockIntegration(t *testing.T) {
+    db := newStockTestDB(t)
+    bread := models.Product{Name: "Normal Ekmek", IsActive: true, PurchasePrice: decimal.NewFromInt(8)}
+    other := models.Product{Name: "Kola", IsActive: true}
+    if err := db.Create(&bread).Error; err != nil { t.Fatal(err) }
+    if err := db.Create(&other).Error; err != nil { t.Fatal(err) }
+
+    gin.SetMode(gin.TestMode)
+    router := gin.New()
+    api := router.Group("/api")
+    api.Use(middleware.AuthRequired("bread-test"))
+    handler := NewBreadDeliveryHandler(db)
+    api.GET("/bread-deliveries", handler.List)
+    api.GET("/bread-deliveries/products", handler.Products)
+    api.POST("/bread-deliveries", middleware.RequireRole("admin", "cashier", "warehouse"), handler.Create)
+    api.PUT("/bread-deliveries/:id", middleware.RequireRole("admin", "cashier", "warehouse"), handler.Update)
+
+    token := func(role string) string {
+        user := models.User{Username: role, Role: role, IsActive: true}
+        if err := db.Create(&user).Error; err != nil { t.Fatal(err) }
+        jwt, err := services.GenerateJWT("bread-test", services.NewAuthClaims(user.ID, role, role))
+        if err != nil { t.Fatal(err) }
+        return jwt
+    }
+    cashierToken := token("cashier")
+    viewerToken := token("viewer")
+    call := func(method, path, bearer string, payload map[string]interface{}) *httptest.ResponseRecorder {
+        var buf []byte
+        if payload != nil {
+            var err error
+            buf, err = json.Marshal(payload)
+            if err != nil { t.Fatal(err) }
+        }
+        req := httptest.NewRequest(method, path, bytes.NewReader(buf))
+        req.Header.Set("Authorization", "Bearer "+bearer)
+        req.Header.Set("Content-Type", "application/json")
+        res := httptest.NewRecorder()
+        router.ServeHTTP(res, req)
+        return res
+    }
+
+    create := map[string]interface{}{"ProductID": bread.ID, "DeliveryDate": "2026-12-06", "Quantity": 20, "Note": "Sabah"}
+    if res := call(http.MethodPost, "/api/bread-deliveries", viewerToken, create); res.Code != http.StatusForbidden {
+        t.Fatalf("viewer must not create, got %d", res.Code)
+    }
+    invalid := map[string]interface{}{"ProductID": other.ID, "DeliveryDate": "2026-12-06", "Quantity": 5}
+    if res := call(http.MethodPost, "/api/bread-deliveries", cashierToken, invalid); res.Code != http.StatusBadRequest {
+        t.Fatalf("non-bread product must be rejected, got %d body=%s", res.Code, res.Body.String())
+    }
+    res := call(http.MethodPost, "/api/bread-deliveries", cashierToken, create)
+    if res.Code != http.StatusCreated { t.Fatalf("create failed: %d %s", res.Code, res.Body.String()) }
+    var created struct { Data struct { ID uint } }
+    if err := json.Unmarshal(res.Body.Bytes(), &created); err != nil { t.Fatal(err) }
+    stock, err := services.ProductStock(db, bread.ID)
+    if err != nil || !stock.Equal(decimal.NewFromInt(20)) { t.Fatalf("created stock: %s %v", stock, err) }
+
+    change := map[string]interface{}{"Quantity": 14, "Note": "Sayım düzeltmesi"}
+    res = call(http.MethodPut, "/api/bread-deliveries/"+decimal.NewFromInt(int64(created.Data.ID)).String(), cashierToken, change)
+    if res.Code != http.StatusOK { t.Fatalf("update failed: %d %s", res.Code, res.Body.String()) }
+    stock, err = services.ProductStock(db, bread.ID)
+    if err != nil || !stock.Equal(decimal.NewFromInt(14)) { t.Fatalf("updated stock: %s %v", stock, err) }
+
+    res = call(http.MethodGet, "/api/bread-deliveries?date=2026-12-06", cashierToken, nil)
+    if res.Code != http.StatusOK { t.Fatalf("list failed: %d", res.Code) }
+    var listed struct { Data []struct { Quantity int64; Note string } }
+    if err := json.Unmarshal(res.Body.Bytes(), &listed); err != nil { t.Fatal(err) }
+    if len(listed.Data) != 1 || listed.Data[0].Quantity != 14 || listed.Data[0].Note != "Sayım düzeltmesi" {
+        t.Fatalf("unexpected list: %s", res.Body.String())
+    }
+    res = call(http.MethodGet, "/api/bread-deliveries/products", cashierToken, nil)
+    var productList struct { Data []struct { ID uint } }
+    if err := json.Unmarshal(res.Body.Bytes(), &productList); err != nil { t.Fatal(err) }
+    if len(productList.Data) != 1 || productList.Data[0].ID != bread.ID {
+        t.Fatalf("unexpected bread products: %s", res.Body.String())
+    }
+    // A cashier cannot change a normal POS/warehouse stock movement through the bread endpoint.
+    unrelated := models.StockMovement{ProductID: bread.ID, MovementDate: bread.CreatedAt, Type: "in", Quantity: decimal.NewFromInt(2), Note: "Normal stok"}
+    if err := db.Create(&unrelated).Error; err != nil { t.Fatal(err) }
+    res = call(http.MethodPut, "/api/bread-deliveries/"+decimal.NewFromInt(int64(unrelated.ID)).String(), cashierToken, change)
+    if res.Code != http.StatusNotFound { t.Fatalf("unrelated movement must be protected, got %d", res.Code) }
+}
