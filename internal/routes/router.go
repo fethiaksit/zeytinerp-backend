@@ -2,6 +2,7 @@ package routes
 
 import (
 	"log"
+	"os"
 	"sort"
 	"strings"
 
@@ -24,6 +25,9 @@ func SetupRouter(db *gorm.DB, jwtSecret string, corsAllowedOrigins []string) *gi
 	public.GET("/health", handlers.Health)
 	public.GET("/uploads/invoices/*filepath", handlers.ServeInvoiceFile)
 	public.GET("/api/product-images/:filename", handlers.ServeProductImage)
+	if os.Getenv("ERP_STORE_ENABLED") == "true" {
+		RegisterStoreRoutes(router, db)
+	}
 	RegisterExchangeRateRoutes(public, db)
 
 	// Public Read-Only Mobile API Routes for Zeytin Mobil
