@@ -139,7 +139,11 @@ func TestStoreCatalogVisibilityCampaignsAndPrivacy(t *testing.T) {
 	if res.Code != 200 || !strings.Contains(res.Body.String(), `"total":1`) {
 		t.Errorf("filters failed: %s", res.Body.String())
 	}
-	for _, query := range []string{"limit=1000000", "page=-1", "sort=price;DROP%20TABLE%20products", "minPrice=NaN", "inStock=maybe"} {
+	res = request("/api/store/products?ids=5,6")
+	if res.Code != 200 || !strings.Contains(res.Body.String(), `"total":2`) || strings.Contains(res.Body.String(), `"barcode":"00123"`) {
+		t.Errorf("batch ID filter failed: %s", res.Body.String())
+	}
+	for _, query := range []string{"limit=1000000", "page=-1", "sort=price;DROP%20TABLE%20products", "minPrice=NaN", "inStock=maybe", "ids=1,bad"} {
 		if got := request("/api/store/products?" + query); got.Code != 400 {
 			t.Errorf("invalid query accepted %s: %d", query, got.Code)
 		}

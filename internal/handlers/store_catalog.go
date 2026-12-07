@@ -85,6 +85,21 @@ func (h *StoreCatalogHandler) list(c *gin.Context, campaigns bool) {
 		return
 	}
 	q := h.query(c)
+	if raw, present := c.GetQuery("ids"); present {
+		ids := strings.Split(raw, ",")
+		if len(ids) > 100 {
+			fail(c, 400, "too many product IDs")
+			return
+		}
+		for _, id := range ids {
+			value, err := strconv.ParseUint(id, 10, 64)
+			if err != nil || value == 0 || strconv.FormatUint(value, 10) != id {
+				fail(c, 400, "invalid product IDs")
+				return
+			}
+		}
+		q = q.Where("id IN ?", ids)
+	}
 	if campaigns {
 		q = q.Where("is_campaign = true")
 	}
