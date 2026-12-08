@@ -71,6 +71,7 @@ func TestShortageManualLifecycle(t *testing.T) {
 	if err := json.Unmarshal(open["data"], &active); err != nil { t.Fatal(err) }
 	if len(active) != 0 { t.Fatalf("expected no active items, got %d", len(active)) }
 	shortageRequest(t, r, http.MethodPatch, fmt.Sprintf("/shortages/%d/status", item.ID), `{"status":"pending"}`, 200)
+	got = models.ShortageItem{} // Read into a fresh model so prior pointer values cannot persist.
 	if err := db.First(&got, item.ID).Error; err != nil { t.Fatal(err) }
 	if got.ReceivedAt != nil { t.Fatal("reopened item retained received_at") }
 }
