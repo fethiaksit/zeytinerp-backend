@@ -27,6 +27,7 @@ func SetupRouter(db *gorm.DB, jwtSecret string, corsAllowedOrigins []string) *gi
 	public.GET("/api/product-images/:filename", handlers.ServeProductImage)
 	if os.Getenv("ERP_STORE_ENABLED") == "true" {
 		RegisterStoreRoutes(router, db)
+		RegisterIntegrationRoutes(router, db, os.Getenv("ERP_SERVICE_TOKEN"))
 	}
 	RegisterExchangeRateRoutes(public, db)
 

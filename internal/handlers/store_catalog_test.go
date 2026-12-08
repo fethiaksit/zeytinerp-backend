@@ -1,8 +1,11 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	erpdb "market-erp-backend/internal/db"
+	"market-erp-backend/internal/models"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -48,15 +51,15 @@ func storePostgres(t *testing.T) *gorm.DB {
 		pool, _ = root.DB()
 		_ = pool.Close()
 	})
-	for _, name := range []string{"001_init.up.sql", "014_hizlisatis_integration.up.sql", "015_categories.up.sql", "023_online_catalog.up.sql"} {
-		sql, err := os.ReadFile(filepath.Join("..", "..", "migrations", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = db.Exec(string(sql)).Error; err != nil {
-			t.Fatal(err)
-		}
+	// Existing ERP deployments predate migrations 019-021 and already have these
+	// customer tables. Bootstrap their current model shape only in this test schema.
+	if err := db.AutoMigrate(&models.Customer{}, &models.CustomerTransaction{}); err != nil {
+		t.Fatal(err)
 	}
+	if err := erpdb.RunMigrations(context.Background(), db, filepath.Join("..", "..", "migrations")); err != nil {
+		t.Fatal(err)
+	}
+
 	return db
 }
 
@@ -81,7 +84,8 @@ func TestStoreCatalogVisibilityCampaignsAndPrivacy(t *testing.T) {
  (3,'Inactive','003','Gıda','Marka',10,1,false,true,false,NULL,NULL,NULL),
  (4,'Zero','004','Gıda','Marka',0,0,true,true,false,NULL,NULL,NULL),
  (5,'Expired','005','İçecek','Diğer',20,1,true,true,true,15,NULL,NOW()-INTERVAL '1 second'),
- (6,'Future','006','İçecek','Diğer',30,1,true,true,true,25,NOW()+INTERVAL '1 hour',NULL)`
+ (6,'Future','006','İçecek','Diğer',30,1,true,true,true,25,NOW()+INTERVAL '1 hour',NULL),
+ (7,'InvalidNaN','007','Gıda','Marka','NaN',1,true,true,false,NULL,NULL,NULL)`
 	if err := db.Exec(seed).Error; err != nil {
 		t.Fatal(err)
 	}

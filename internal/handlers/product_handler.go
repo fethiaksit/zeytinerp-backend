@@ -11,7 +11,6 @@ import (
 	"gorm.io/gorm"
 
 	"market-erp-backend/internal/models"
-	"market-erp-backend/internal/services"
 )
 
 type ProductHandler struct{ DB *gorm.DB }
@@ -81,10 +80,14 @@ type bulkImportResponse struct {
 func NewProductHandler(db *gorm.DB) *ProductHandler { return &ProductHandler{DB: db} }
 
 func (h *ProductHandler) toResponse(product models.Product) (productResponse, error) {
-	stock, err := services.ProductStock(h.DB, product.ID)
+	stock, err := retailProductStock(h.DB, product.ID)
 	if err != nil {
 		return productResponse{}, err
 	}
+	return productResponseWithStock(product, stock), nil
+}
+
+func productResponseWithStock(product models.Product, stock decimal.Decimal) productResponse {
 	return productResponse{
 		ID: product.ID, Name: product.Name, Barcode: product.Barcode,
 		Category: product.Category, Brand: product.Brand, Description: product.Description,
@@ -92,7 +95,7 @@ func (h *ProductHandler) toResponse(product models.Product) (productResponse, er
 		BestsellerOrder: product.BestsellerOrder, PurchasePrice: product.PurchasePrice,
 		SalePrice: product.SalePrice, CriticalStock: product.CriticalStock, Stock: stock,
 		IsActive: product.IsActive, CreatedAt: product.CreatedAt, UpdatedAt: product.UpdatedAt,
-	}, nil
+	}
 }
 
 func (h *ProductHandler) Create(c *gin.Context) {
@@ -124,14 +127,18 @@ func (h *ProductHandler) List(c *gin.Context) {
 		handleDBError(c, err)
 		return
 	}
+	ids := make([]uint, 0, len(products))
+	for _, p := range products {
+		ids = append(ids, p.ID)
+	}
+	stocks, err := retailStockMap(h.DB, ids)
+	if err != nil {
+		handleDBError(c, err)
+		return
+	}
 	responses := make([]productResponse, 0, len(products))
-	for _, product := range products {
-		resp, err := h.toResponse(product)
-		if err != nil {
-			handleDBError(c, err)
-			return
-		}
-		responses = append(responses, resp)
+	for _, p := range products {
+		responses = append(responses, productResponseWithStock(p, stocks[p.ID]))
 	}
 	ok(c, responses)
 }
@@ -443,7 +450,7 @@ func (h *ProductHandler) Stock(c *gin.Context) {
 		handleDBError(c, err)
 		return
 	}
-	stock, err := services.ProductStock(h.DB, id)
+	stock, err := retailProductStock(h.DB, id)
 	if err != nil {
 		handleDBError(c, err)
 		return

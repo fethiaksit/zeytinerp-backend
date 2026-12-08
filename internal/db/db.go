@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -56,6 +57,10 @@ func RunMigrations(ctx context.Context, conn *gorm.DB, dirs ...string) error {
 	log.Printf("Migration directory: %s", selectedDir)
 
 	for _, file := range files {
+		// macOS/exFAT resource forks can also end in .up.sql; they are not SQL.
+		if strings.HasPrefix(filepath.Base(file), ".") {
+			continue
+		}
 		log.Printf("Running migration file: %s", file)
 
 		sql, err := os.ReadFile(file)

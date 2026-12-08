@@ -50,8 +50,11 @@ const storeCatalogSQL = `SELECT p.id,p.name,COALESCE(p.barcode,'') AS barcode,p.
  CASE WHEN ` + storeCampaignSQL + ` THEN p.campaign_price ELSE p.sale_price END AS price,
  COALESCE(` + storeCampaignSQL + `,false) AS is_campaign,
  COALESCE((SELECT SUM(CASE WHEN sm.type IN ('in','correction') THEN sm.quantity WHEN sm.type IN ('out','waste') THEN -sm.quantity ELSE 0 END)
- FROM stock_movements sm WHERE sm.product_id=p.id),0) AS stock
- FROM products p WHERE p.is_active AND p.is_online_active AND p.sale_price > 0`
+ FROM stock_movements sm WHERE sm.product_id=p.id),0)
+ - COALESCE((SELECT SUM(r.quantity) FROM online_reservations r WHERE r.product_id=p.id AND r.status='active'),0) AS stock
+ FROM products p WHERE p.is_active AND p.is_online_active AND p.sale_price > 0
+ AND p.sale_price::text NOT IN ('NaN','Infinity','-Infinity')
+ AND BTRIM(p.name) <> '' AND CHAR_LENGTH(p.name) <= 255 AND CHAR_LENGTH(COALESCE(p.barcode,'')) <= 100`
 
 func (h *StoreCatalogHandler) query(c *gin.Context) *gorm.DB {
 	return h.DB.WithContext(c.Request.Context()).Table("(" + storeCatalogSQL + ") AS catalog")
