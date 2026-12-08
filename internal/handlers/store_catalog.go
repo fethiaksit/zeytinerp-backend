@@ -3,6 +3,7 @@ package handlers
 import (
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -12,6 +13,10 @@ import (
 )
 
 type StoreCatalogHandler struct{ DB *gorm.DB }
+
+// Bound syntax before decimal parsing: exponent alignment can allocate enormous
+// integers even when the eventual value would be rejected by a numeric limit.
+var storePriceFilterPattern = regexp.MustCompile(`^[0-9]{1,10}(\.[0-9]{1,2})?$`)
 
 func NewStoreCatalogHandler(db *gorm.DB) *StoreCatalogHandler { return &StoreCatalogHandler{DB: db} }
 
@@ -128,6 +133,10 @@ func (h *StoreCatalogHandler) list(c *gin.Context, campaigns bool) {
 		dest           **decimal.Decimal
 	}{{"minPrice", "min_price", ">=", &min}, {"maxPrice", "max_price", "<=", &max}} {
 		if raw := c.DefaultQuery(filter.key, c.Query(filter.alias)); raw != "" {
+			if len(raw) > 13 || !storePriceFilterPattern.MatchString(raw) {
+				fail(c, 400, "invalid price filter")
+				return
+			}
 			v, err := decimal.NewFromString(raw)
 			if err != nil || v.IsNegative() || v.GreaterThan(decimal.RequireFromString("9999999999.99")) {
 				fail(c, 400, "invalid price filter")

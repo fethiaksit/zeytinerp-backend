@@ -25,16 +25,16 @@ func storePostgres(t *testing.T) *gorm.DB {
 	if dsn == "" {
 		t.Skip("ERP_TEST_POSTGRES_DSN must point to disposable PostgreSQL")
 	}
+	u, err := url.Parse(dsn)
+	if err != nil || u.Scheme != "postgres" || u.Hostname() != "127.0.0.1" || u.Port() != "55439" || u.Path != "/central_erp_test" {
+		t.Fatal("refusing PostgreSQL tests outside dedicated local central_erp_test on 127.0.0.1:55439")
+	}
 	root, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	schema := fmt.Sprintf("erp_store_test_%d", time.Now().UnixNano())
 	if err = root.Exec("CREATE SCHEMA " + schema).Error; err != nil {
-		t.Fatal(err)
-	}
-	u, err := url.Parse(dsn)
-	if err != nil {
 		t.Fatal(err)
 	}
 	q := u.Query()
@@ -74,6 +74,25 @@ func storeRouter(db *gorm.DB) *gin.Engine {
 	r.GET("/api/store/categories", h.Categories)
 	r.GET("/api/store/campaigns", h.Campaigns)
 	return r
+}
+
+func TestStorePriceFilterRequiresBoundedFixedPoint(t *testing.T) {
+	db, err := gorm.Open(postgres.Open("host=127.0.0.1 port=1 user=test dbname=test sslmode=disable"), &gorm.Config{DisableAutomaticPing: true, DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{"1e2147483647", "1e-2147483647", "1E2", "-1", "+1", "1.001", "10000000000", strings.Repeat("9", 1000)} {
+		for _, key := range []string{"minPrice", "maxPrice", "min_price", "max_price"} {
+			t.Run(key+"/"+raw[:min(len(raw), 30)], func(t *testing.T) {
+				res := httptest.NewRecorder()
+				// Invalid inputs must fail before touching a database.
+				storeRouter(db).ServeHTTP(res, httptest.NewRequest("GET", "/api/store/products?"+key+"="+url.QueryEscape(raw), nil))
+				if res.Code != 400 {
+					t.Fatalf("status=%d, want 400", res.Code)
+				}
+			})
+		}
+	}
 }
 
 func TestStoreCatalogVisibilityCampaignsAndPrivacy(t *testing.T) {
