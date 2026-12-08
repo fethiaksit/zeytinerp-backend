@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -59,6 +60,10 @@ func (h *MobileHandler) ListProducts(c *gin.Context) {
 	if page < 1 {
 		page = 1
 	}
+	if page > 1000000 {
+		fail(c, 400, "invalid pagination")
+		return
+	}
 	if pageSize < 1 || pageSize > 100 {
 		pageSize = 50
 	}
@@ -66,6 +71,10 @@ func (h *MobileHandler) ListProducts(c *gin.Context) {
 
 	queryStr := strings.TrimSpace(strings.ToLower(c.DefaultQuery("query", c.Query("q"))))
 	categoryFilter := strings.TrimSpace(c.Query("categoryId"))
+	if len(queryStr) > 200 || len(categoryFilter) > 200 {
+		fail(c, 400, "filter too long")
+		return
+	}
 
 	var whereConditions []string
 	var args []interface{}
@@ -132,6 +141,15 @@ func (h *MobileHandler) ListProducts(c *gin.Context) {
 	}
 
 	dtos := make([]MobileProductDto, 0, len(rows))
+	ids := make([]uint, 0, len(rows))
+	for _, r := range rows {
+		ids = append(ids, r.ID)
+	}
+	stocks, err := retailStockMap(h.DB, ids)
+	if err != nil {
+		fail(c, 503, "stock unavailable")
+		return
+	}
 	for _, r := range rows {
 		barcode := ""
 		if r.Barcode != nil {
@@ -153,7 +171,7 @@ func (h *MobileHandler) ListProducts(c *gin.Context) {
 			ImageURL:     img,
 			Category:     MobileCategoryDto{ID: cat, Name: cat},
 			CurrentPrice: MobileMoneyDto{Amount: r.SalePrice.StringFixed(2), Currency: "TRY"},
-			Stock:        r.Stock,
+			Stock:        stocks[r.ID],
 			IsBestseller: r.IsBestseller,
 			CreatedAt:    r.CreatedAt,
 		})
@@ -171,16 +189,30 @@ func (h *MobileHandler) ListProducts(c *gin.Context) {
 func (h *MobileHandler) GetProduct(c *gin.Context) {
 	idStr := c.Param("id")
 	var product models.Product
-	if err := h.DB.Where("id = ? OR barcode = ?", idStr, idStr).First(&product).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "product not found"})
+	if len(idStr) > 100 {
+		fail(c, 400, "invalid product identifier")
+		return
+	}
+	q := h.DB.Where("is_active = true")
+	if id, err := strconv.ParseUint(idStr, 10, 64); err == nil && id > 0 && strconv.FormatUint(id, 10) == idStr {
+		q = q.Where("id = ?", id)
+	} else {
+		q = q.Where("barcode = ?", idStr)
+	}
+	if err := q.First(&product).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			fail(c, 404, "product not found")
+		} else {
+			fail(c, 503, "product unavailable")
+		}
 		return
 	}
 
-	var stock decimal.Decimal
-	h.DB.Raw(`
-		SELECT COALESCE(SUM(CASE WHEN type IN ('in', 'correction') THEN quantity WHEN type IN ('out', 'waste') THEN -quantity ELSE 0 END), 0)
-		FROM stock_movements WHERE product_id = ?
-	`, product.ID).Scan(&stock)
+	stock, err := retailProductStock(h.DB, product.ID)
+	if err != nil {
+		fail(c, 503, "stock unavailable")
+		return
+	}
 
 	barcode := ""
 	if product.Barcode != nil {
@@ -214,7 +246,10 @@ func (h *MobileHandler) Categories(c *gin.Context) {
 		Category string `json:"id"`
 	}
 	var rows []CategoryRow
-	h.DB.Raw("SELECT DISTINCT category FROM products WHERE category != '' AND is_active = true ORDER BY category ASC").Scan(&rows)
+	if err := h.DB.Raw("SELECT DISTINCT category FROM products WHERE category != '' AND is_active = true ORDER BY category ASC").Scan(&rows).Error; err != nil {
+		fail(c, 503, "categories unavailable")
+		return
+	}
 
 	result := make([]MobileCategoryDto, 0, len(rows))
 	for _, r := range rows {
@@ -249,7 +284,7 @@ func (h *MobileHandler) GetCustomerProfile(c *gin.Context) {
 		dateCast = "created_at"
 	}
 	if err := h.DB.Raw(`
-		SELECT ` + dateCast + ` FROM sales WHERE created_by IN (SELECT id FROM users WHERE phone IN ?) OR id IN (SELECT sale_id FROM customer_transactions WHERE customer_id = ? AND sale_id IS NOT NULL) ORDER BY created_at DESC LIMIT 1
+		SELECT `+dateCast+` FROM sales WHERE created_by IN (SELECT id FROM users WHERE phone IN ?) OR id IN (SELECT sale_id FROM customer_transactions WHERE customer_id = ? AND sale_id IS NOT NULL) ORDER BY created_at DESC LIMIT 1
 	`, variants, customer.ID).Scan(&lastSaleDate).Error; err == nil && lastSaleDate != "" {
 		lastPurchaseAt = &lastSaleDate
 	}

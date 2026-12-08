@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log"
+	"net"
 	"time"
 
 	"market-erp-backend/internal/config"
@@ -55,7 +56,7 @@ func main() {
 
 	log.Printf("server :%s üzerinde başlıyor", cfg.Port)
 	log.Printf("Server running on port %s", cfg.Port)
-	if err := router.Run(":" + cfg.Port); err != nil {
+	if err := router.Run(net.JoinHostPort(cfg.ListenHost, cfg.Port)); err != nil {
 		log.Fatalf("server failed: %v", err)
 	}
 }
