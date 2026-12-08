@@ -2,7 +2,9 @@ package handlers
 
 import (
 	"fmt"
+	"gorm.io/gorm/clause"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -72,8 +74,40 @@ func (h *SaleHandler) Create(c *gin.Context) {
 		return
 	}
 
+	quantities := map[uint]decimal.Decimal{}
+	for _, item := range req.Items {
+		if item.ProductID == 0 || !item.Quantity.GreaterThan(decimal.Zero) || !item.Quantity.Equal(item.Quantity.Truncate(2)) {
+			fail(c, 400, "Ürün miktarı pozitif ve en fazla iki ondalık olmalıdır.")
+			return
+		}
+		quantities[item.ProductID] = quantities[item.ProductID].Add(item.Quantity)
+	}
+	ids := make([]uint, 0, len(quantities))
+	for id := range quantities {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	req.Items = make([]saleItemRequest, 0, len(ids))
+	for _, id := range ids {
+		req.Items = append(req.Items, saleItemRequest{ProductID: id, Quantity: quantities[id]})
+	}
 	var result saleResponse
 	err := h.DB.Transaction(func(tx *gorm.DB) error {
+		var products []models.Product
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", ids).Order("id ASC").Find(&products).Error; err != nil {
+			return err
+		}
+		if len(products) != len(ids) {
+			return fmt.Errorf("ürün bulunamadı")
+		}
+		productByID := map[uint]models.Product{}
+		for _, p := range products {
+			productByID[p.ID] = p
+		}
+		stocks, err := retailStockMap(tx, ids)
+		if err != nil {
+			return err
+		}
 		if req.PaymentMethod == "current" {
 			var customer models.Customer
 			if err := tx.First(&customer, *req.CustomerID).Error; err != nil {
@@ -107,17 +141,14 @@ func (h *SaleHandler) Create(c *gin.Context) {
 				return fmt.Errorf("ürün miktarı sıfırdan büyük olmalıdır")
 			}
 
-			var product models.Product
-			if err := tx.First(&product, item.ProductID).Error; err != nil {
-				return fmt.Errorf("ürün bulunamadı")
-			}
+			product := productByID[item.ProductID]
 			if !product.IsActive {
 				return fmt.Errorf("%s satışa kapalı", product.Name)
 			}
 
-			stock, err := services.ProductStock(tx, product.ID)
-			if err != nil {
-				return err
+			stock := stocks[product.ID]
+			if !product.SalePrice.GreaterThan(decimal.Zero) {
+				return fmt.Errorf("geçersiz ürün fiyatı")
 			}
 			if stock.LessThan(item.Quantity) {
 				return fmt.Errorf("%s için stok yetersiz. Mevcut stok: %s", product.Name, stock.String())
@@ -127,7 +158,10 @@ func (h *SaleHandler) Create(c *gin.Context) {
 			if product.Barcode != nil {
 				barcode = *product.Barcode
 			}
-			lineTotal := product.SalePrice.Mul(item.Quantity)
+			lineTotal := product.SalePrice.Mul(item.Quantity).Round(2)
+			if !lineTotal.GreaterThan(decimal.Zero) {
+				return fmt.Errorf("satır tutarı sıfırdan büyük olmalıdır")
+			}
 			total = total.Add(lineTotal)
 
 			var itemID uint

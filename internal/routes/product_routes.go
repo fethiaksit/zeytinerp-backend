@@ -5,10 +5,13 @@ import (
 	"gorm.io/gorm"
 
 	"market-erp-backend/internal/handlers"
+	"market-erp-backend/internal/middleware"
 )
 
 func RegisterProductRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	handler := handlers.NewProductHandler(db)
+	api.PUT("/products/:id/online", middleware.RequireAdmin(), handler.UpdateOnline)
+	api.POST("/products/online/bulk", middleware.RequireAdmin(), handler.BulkOnline)
 	api.POST("/products", handler.Create)
 	api.GET("/products", handler.List)
 	api.POST("/products/bulk-import", handler.BulkImport)

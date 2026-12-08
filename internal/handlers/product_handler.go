@@ -11,7 +11,6 @@ import (
 	"gorm.io/gorm"
 
 	"market-erp-backend/internal/models"
-	"market-erp-backend/internal/services"
 )
 
 type ProductHandler struct{ DB *gorm.DB }
@@ -34,23 +33,30 @@ var errFavoriteLimit = errors.New("En fazla 10 favori ürün seçebilirsiniz.")
 var errFavoriteImage = errors.New("Favoriye eklemek için önce ürün görseli eklemelisiniz.")
 
 type productResponse struct {
-	ID              uint            `json:"id"`
-	Name            string          `json:"name"`
-	Barcode         *string         `json:"barcode"`
-	Category        string          `json:"category"`
-	Brand           string          `json:"brand"`
-	Description     string          `json:"description"`
-	ImageURL        string          `json:"image_url"`
-	ImageSourceURL  string          `json:"image_source_url"`
-	IsBestseller    bool            `json:"is_bestseller"`
-	BestsellerOrder int             `json:"bestseller_order"`
-	PurchasePrice   decimal.Decimal `json:"purchase_price"`
-	SalePrice       decimal.Decimal `json:"sale_price"`
-	CriticalStock   decimal.Decimal `json:"critical_stock"`
-	Stock           decimal.Decimal `json:"stock"`
-	IsActive        bool            `json:"is_active"`
-	CreatedAt       time.Time       `json:"created_at"`
-	UpdatedAt       time.Time       `json:"updated_at"`
+	ID                uint             `json:"id"`
+	Name              string           `json:"name"`
+	Barcode           *string          `json:"barcode"`
+	Category          string           `json:"category"`
+	Brand             string           `json:"brand"`
+	Description       string           `json:"description"`
+	ImageURL          string           `json:"image_url"`
+	ImageSourceURL    string           `json:"image_source_url"`
+	IsBestseller      bool             `json:"is_bestseller"`
+	BestsellerOrder   int              `json:"bestseller_order"`
+	PurchasePrice     decimal.Decimal  `json:"purchase_price"`
+	SalePrice         decimal.Decimal  `json:"sale_price"`
+	CriticalStock     decimal.Decimal  `json:"critical_stock"`
+	Stock             decimal.Decimal  `json:"stock"`
+	IsActive          bool             `json:"is_active"`
+	IsOnlineActive    bool             `json:"is_online_active"`
+	IsCampaign        bool             `json:"is_campaign"`
+	CampaignPrice     *decimal.Decimal `json:"campaign_price"`
+	CampaignStartAt   *time.Time       `json:"campaign_start_at"`
+	CampaignEndAt     *time.Time       `json:"campaign_end_at"`
+	OnlineDescription string           `json:"online_description"`
+	OnlineSortOrder   int              `json:"online_sort_order"`
+	CreatedAt         time.Time        `json:"created_at"`
+	UpdatedAt         time.Time        `json:"updated_at"`
 }
 
 type bulkImportItem struct {
@@ -81,10 +87,14 @@ type bulkImportResponse struct {
 func NewProductHandler(db *gorm.DB) *ProductHandler { return &ProductHandler{DB: db} }
 
 func (h *ProductHandler) toResponse(product models.Product) (productResponse, error) {
-	stock, err := services.ProductStock(h.DB, product.ID)
+	stock, err := retailProductStock(h.DB, product.ID)
 	if err != nil {
 		return productResponse{}, err
 	}
+	return productResponseWithStock(product, stock), nil
+}
+
+func productResponseWithStock(product models.Product, stock decimal.Decimal) productResponse {
 	return productResponse{
 		ID: product.ID, Name: product.Name, Barcode: product.Barcode,
 		Category: product.Category, Brand: product.Brand, Description: product.Description,
@@ -92,7 +102,8 @@ func (h *ProductHandler) toResponse(product models.Product) (productResponse, er
 		BestsellerOrder: product.BestsellerOrder, PurchasePrice: product.PurchasePrice,
 		SalePrice: product.SalePrice, CriticalStock: product.CriticalStock, Stock: stock,
 		IsActive: product.IsActive, CreatedAt: product.CreatedAt, UpdatedAt: product.UpdatedAt,
-	}, nil
+		IsOnlineActive: product.IsOnlineActive, IsCampaign: product.IsCampaign, CampaignPrice: product.CampaignPrice, CampaignStartAt: product.CampaignStartAt, CampaignEndAt: product.CampaignEndAt, OnlineDescription: product.OnlineDescription, OnlineSortOrder: product.OnlineSortOrder,
+	}
 }
 
 func (h *ProductHandler) Create(c *gin.Context) {
@@ -124,14 +135,18 @@ func (h *ProductHandler) List(c *gin.Context) {
 		handleDBError(c, err)
 		return
 	}
+	ids := make([]uint, 0, len(products))
+	for _, p := range products {
+		ids = append(ids, p.ID)
+	}
+	stocks, err := retailStockMap(h.DB, ids)
+	if err != nil {
+		handleDBError(c, err)
+		return
+	}
 	responses := make([]productResponse, 0, len(products))
-	for _, product := range products {
-		resp, err := h.toResponse(product)
-		if err != nil {
-			handleDBError(c, err)
-			return
-		}
-		responses = append(responses, resp)
+	for _, p := range products {
+		responses = append(responses, productResponseWithStock(p, stocks[p.ID]))
 	}
 	ok(c, responses)
 }
@@ -330,7 +345,13 @@ func (h *ProductHandler) Update(c *gin.Context) {
 	product.BestsellerOrder = existing.BestsellerOrder
 	product.Brand = existing.Brand
 	product.Description = existing.Description
-	if err := h.DB.Save(&product).Error; err != nil {
+	// Update only fields owned by this legacy form. Saving its reconstructed
+	// model would silently erase separately managed online and campaign settings.
+	if err := h.DB.Model(&existing).Updates(map[string]any{"name": product.Name, "barcode": product.Barcode, "category": product.Category, "purchase_price": product.PurchasePrice, "sale_price": product.SalePrice, "critical_stock": product.CriticalStock, "is_active": product.IsActive, "updated_at": time.Now()}).Error; err != nil {
+		handleDBError(c, err)
+		return
+	}
+	if err := h.DB.First(&product, id).Error; err != nil {
 		handleDBError(c, err)
 		return
 	}
@@ -443,7 +464,7 @@ func (h *ProductHandler) Stock(c *gin.Context) {
 		handleDBError(c, err)
 		return
 	}
-	stock, err := services.ProductStock(h.DB, id)
+	stock, err := retailProductStock(h.DB, id)
 	if err != nil {
 		handleDBError(c, err)
 		return

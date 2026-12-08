@@ -10,6 +10,7 @@ import (
 type Config struct {
 	AppEnv             string
 	Port               string
+	ListenHost         string
 	DatabaseURL        string
 	JWTSecret          string
 	CORSAllowedOrigins []string
@@ -21,6 +22,7 @@ func Load() Config {
 	return Config{
 		AppEnv:             getEnv("APP_ENV", "development"),
 		Port:               getEnv("PORT", "8081"),
+		ListenHost:         os.Getenv("LISTEN_HOST"),
 		DatabaseURL:        os.Getenv("DATABASE_URL"),
 		JWTSecret:          os.Getenv("JWT_SECRET"),
 		CORSAllowedOrigins: getCSVEnv("CORS_ALLOWED_ORIGINS", "http://zeytinerp.herevemarket.com,https://zeytinerp.herevemarket.com,http://localhost:5173"),

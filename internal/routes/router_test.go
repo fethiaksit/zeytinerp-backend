@@ -12,7 +12,36 @@ import (
 	"gorm.io/gorm"
 
 	"market-erp-backend/internal/models"
+	"market-erp-backend/internal/services"
 )
+
+func TestMobileCustomerFinanceRequiresStaffIdentity(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := gorm.Open(sqlite.Open("file:finance_privacy?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := SetupRouter(db, "privacy-test", nil)
+	for _, path := range []string{"/api/mobile/customer/profile?phone=05550000000", "/api/mobile/customer/transactions?phone=05550000000"} {
+		for _, role := range []string{"", "warehouse", "customer"} {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest("GET", path, nil)
+			want := 401
+			if role != "" {
+				token, err := services.GenerateJWT("privacy-test", services.NewAuthClaims(1, "test", role))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Authorization", "Bearer "+token)
+				want = 403
+			}
+			router.ServeHTTP(w, req)
+			if w.Code != want {
+				t.Fatalf("%s role=%s: status %d want %d", path, role, w.Code, want)
+			}
+		}
+	}
+}
 
 func TestAdminEmployeeRoutesRegistered(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -34,8 +63,8 @@ func TestAdminEmployeeRoutesRegistered(t *testing.T) {
 	}
 
 	expectedRouteMap := map[string][]string{
-		"/api/admin/employees":          {"GET", "POST"},
-		"/api/admin/employees/:id":      {"PUT", "DELETE"},
+		"/api/admin/employees":              {"GET", "POST"},
+		"/api/admin/employees/:id":          {"PUT", "DELETE"},
 		"/api/admin/employees/:id/status":   {"PATCH"},
 		"/api/admin/employees/:id/password": {"PATCH"},
 	}

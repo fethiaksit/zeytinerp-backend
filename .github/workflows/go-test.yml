@@ -7,10 +7,27 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: central_erp_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: local-erp-tests-only
+        ports:
+          - 55439:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d central_erp_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ERP_TEST_POSTGRES_DSN: postgres://postgres:local-erp-tests-only@127.0.0.1:55439/central_erp_test?sslmode=disable
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
-      - run: go test ./...
+      - run: go vet ./...
+      - run: go test -race ./...
