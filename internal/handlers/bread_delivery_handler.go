@@ -286,3 +286,22 @@ func (h *BreadDeliveryHandler) Update(c *gin.Context) {
     }
     ok(c, breadDeliveryResponse(movement))
 }
+
+// Delete removes only movements created by the bread entry/return feature.
+func (h *BreadDeliveryHandler) Delete(c *gin.Context) {
+    id, valid := parseID(c)
+    if !valid { return }
+
+    result := h.DB.Where("id = ? AND ((type = ? AND substr(note, 1, ?) = ?) OR (type = ? AND substr(note, 1, ?) = ?))",
+        id, "in", len(breadDeliveryPrefix), breadDeliveryPrefix, "out", len(breadReturnPrefix), breadReturnPrefix).
+        Delete(&models.StockMovement{})
+    if result.Error != nil {
+        handleDBError(c, result.Error)
+        return
+    }
+    if result.RowsAffected == 0 {
+        fail(c, http.StatusNotFound, "Ekmek kaydı bulunamadı.")
+        return
+    }
+    ok(c, gin.H{"id": id, "deleted": true})
+}
