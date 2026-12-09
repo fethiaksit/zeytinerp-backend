@@ -32,6 +32,7 @@ func TestBreadDeliveryCashierAndStockIntegration(t *testing.T) {
     api.GET("/bread-deliveries/products", handler.Products)
     api.POST("/bread-deliveries", middleware.RequireRole("admin", "cashier", "warehouse"), handler.Create)
     api.PUT("/bread-deliveries/:id", middleware.RequireRole("admin", "cashier", "warehouse"), handler.Update)
+    api.DELETE("/bread-deliveries/:id", middleware.RequireRole("admin", "cashier", "warehouse"), handler.Delete)
 
     token := func(role string) string {
         user := models.User{Username: role, Role: role, IsActive: true}
@@ -119,6 +120,23 @@ func TestBreadDeliveryCashierAndStockIntegration(t *testing.T) {
     if err := db.Create(&unrelated).Error; err != nil { t.Fatal(err) }
     res = call(http.MethodPut, "/api/bread-deliveries/"+decimal.NewFromInt(int64(unrelated.ID)).String(), cashierToken, change)
     if res.Code != http.StatusNotFound { t.Fatalf("unrelated movement must be protected, got %d", res.Code) }
+
+    deliveryPath := "/api/bread-deliveries/"+decimal.NewFromInt(int64(created.Data.ID)).String()
+    returnPath := "/api/bread-deliveries/"+decimal.NewFromInt(int64(returned.Data.ID)).String()
+    unrelatedPath := "/api/bread-deliveries/"+decimal.NewFromInt(int64(unrelated.ID)).String()
+    if res := call(http.MethodDelete, deliveryPath, viewerToken, nil); res.Code != http.StatusForbidden { t.Fatalf("viewer delete: %d", res.Code) }
+    if res := call(http.MethodDelete, unrelatedPath, cashierToken, nil); res.Code != http.StatusNotFound { t.Fatalf("unrelated delete: %d", res.Code) }
+    if res := call(http.MethodDelete, returnPath, cashierToken, nil); res.Code != http.StatusOK { t.Fatalf("return delete: %d %s", res.Code, res.Body.String()) }
+    stock, err = services.ProductStock(db, bread.ID)
+    if err != nil || !stock.Equal(decimal.NewFromInt(18)) { t.Fatalf("stock after deleting return: %s %v", stock, err) }
+    if res := call(http.MethodDelete, deliveryPath, cashierToken, nil); res.Code != http.StatusOK { t.Fatalf("delivery delete: %d %s", res.Code, res.Body.String()) }
+    stock, err = services.ProductStock(db, bread.ID)
+    if err != nil || !stock.Equal(decimal.NewFromInt(4)) { t.Fatalf("stock after deleting delivery: %s %v", stock, err) }
+    if res := call(http.MethodDelete, deliveryPath, cashierToken, nil); res.Code != http.StatusNotFound { t.Fatalf("repeat delete: %d", res.Code) }
+    res = call(http.MethodGet, "/api/bread-deliveries?date=2026-12-06", cashierToken, nil)
+    if err := json.Unmarshal(res.Body.Bytes(), &listed); err != nil || res.Code != http.StatusOK || len(listed.Data) != 0 { t.Fatalf("deleted delivery list: %s", res.Body.String()) }
+    res = call(http.MethodGet, "/api/bread-deliveries?date=2026-12-07", cashierToken, nil)
+    if err := json.Unmarshal(res.Body.Bytes(), &daily); err != nil || res.Code != http.StatusOK || len(daily.Data) != 1 || daily.Data[0].Operation != "delivery" { t.Fatalf("deleted return list: %s", res.Body.String()) }
 }
 
 func TestBreadProductLabel(t *testing.T) {
