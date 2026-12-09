@@ -22,10 +22,11 @@ func NewStockCountHandler(db *gorm.DB) *StockCountHandler {
 }
 
 type stockCountEntry struct {
-	ProductID  uint            `json:"product_id"`
-	Barcode    string          `json:"barcode"`
-	CountedQty decimal.Decimal `json:"counted_qty"`
-	Note       string          `json:"note"`
+	ProductID            uint             `json:"product_id"`
+	Barcode              string           `json:"barcode"`
+	CountedQty           decimal.Decimal  `json:"counted_qty"`
+	ExpectedCurrentStock *decimal.Decimal `json:"expected_current_stock,omitempty"`
+	Note                 string           `json:"note"`
 }
 
 type stockCountRequest struct {
@@ -169,6 +170,7 @@ func (h *StockCountHandler) Commit(c *gin.Context) {
 	today := time.Now().Format("2006-01-02")
 	parsedDate, _ := parseDate(today)
 
+	var staleErr string
 	var createdMovements []models.StockMovement
 	err := h.DB.Transaction(func(tx *gorm.DB) error {
 		for _, entry := range req.Entries {
@@ -182,6 +184,10 @@ func (h *StockCountHandler) Commit(c *gin.Context) {
 			physical, err := services.ProductStock(tx, product.ID)
 			if err != nil {
 				return err
+			}
+			if entry.ExpectedCurrentStock != nil && !physical.Equal(*entry.ExpectedCurrentStock) {
+				staleErr = fmt.Sprintf("%s ürününde önizleme sonrası stok değişti (beklenen: %s, güncel: %s). Lütfen tekrar önizleyin.", product.Name, entry.ExpectedCurrentStock.String(), physical.String())
+				return fmt.Errorf("%s", staleErr)
 			}
 			reserved, err := activeOnlineReserved(tx, product.ID)
 			if err != nil {
@@ -214,6 +220,10 @@ func (h *StockCountHandler) Commit(c *gin.Context) {
 		return nil
 	})
 	if err != nil {
+		if staleErr != "" {
+			c.JSON(http.StatusConflict, gin.H{"success": false, "code": "STALE_STOCK_PREVIEW", "error": staleErr})
+			return
+		}
 		fail(c, http.StatusBadRequest, err.Error())
 		return
 	}

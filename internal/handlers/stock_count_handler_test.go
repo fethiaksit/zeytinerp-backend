@@ -28,21 +28,37 @@ func setupStockCountTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
-func TestStockCountTwoWayCorrectionAndSummary(t *testing.T) {
+func doCountRequest(r *gin.Engine, method, path string, payload any) *httptest.ResponseRecorder {
+	var body []byte
+	if payload != nil {
+		body, _ = json.Marshal(payload)
+	}
+	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func TestStockCountAllScenarios(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := setupStockCountTestDB(t)
-	b1 := "8690001"
-	b2 := "8690002"
+	b1, b2, b3 := "8690001", "8690002", "8690003"
 	p1 := models.Product{Name: "Süt 1L", Barcode: &b1, SalePrice: decimal.RequireFromString("30.00"), IsActive: true}
 	p2 := models.Product{Name: "Ekmek", Barcode: &b2, SalePrice: decimal.RequireFromString("12.50"), IsActive: true}
-	if err := db.Create(&p1).Error; err != nil {
+	p3 := models.Product{Name: "Peynir", Barcode: &b3, SalePrice: decimal.RequireFromString("95.00"), IsActive: true}
+	for _, p := range []*models.Product{&p1, &p2, &p3} {
+		if err := db.Create(p).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// p1 = 100, p3 = 25, p2 = no movements
+	if err := db.Create(&models.StockMovement{ProductID: p1.ID, Type: "in", Quantity: decimal.NewFromInt(100), Note: "init"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&p2).Error; err != nil {
-		t.Fatal(err)
-	}
-	// Initial stock for p1 = 10
-	if err := db.Create(&models.StockMovement{ProductID: p1.ID, Type: "in", Quantity: decimal.NewFromInt(10), Note: "init"}).Error; err != nil {
+	if err := db.Create(&models.StockMovement{ProductID: p3.ID, Type: "in", Quantity: decimal.NewFromInt(25), Note: "init"}).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -52,35 +68,82 @@ func TestStockCountTwoWayCorrectionAndSummary(t *testing.T) {
 	r.POST("/api/stock-counts/commit", h.Commit)
 	r.GET("/api/stock-counts/summary", h.Summary)
 
-	// Commit negative correction on p1 (10 -> 7, diff = -3) and positive correction on p2 (0 -> 5, diff = +5)
-	body, _ := json.Marshal(map[string]any{
+	// 1. 100 -> 120 (+20)
+	w := doCountRequest(r, http.MethodPost, "/api/stock-counts/commit", map[string]any{
+		"entries": []map[string]any{{"product_id": p1.ID, "counted_qty": 120, "expected_current_stock": 100, "note": "Sayım 1"}},
+	})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("100->120 failed: %d %s", w.Code, w.Body.String())
+	}
+	if s, _ := services.ProductStock(db, p1.ID); !s.Equal(decimal.NewFromInt(120)) {
+		t.Fatalf("expected 120, got %s", s)
+	}
+
+	// 2. 120 -> 80 (-40, negative correction)
+	w = doCountRequest(r, http.MethodPost, "/api/stock-counts/commit", map[string]any{
+		"entries": []map[string]any{{"product_id": p1.ID, "counted_qty": 80, "expected_current_stock": 120, "note": "Sayım 2"}},
+	})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("120->80 failed: %d %s", w.Code, w.Body.String())
+	}
+	if s, _ := services.ProductStock(db, p1.ID); !s.Equal(decimal.NewFromInt(80)) {
+		t.Fatalf("expected 80, got %s", s)
+	}
+
+	// 3. No movements -> initial count (0 -> 15) and 4. Drop p3 to 0 (25 -> 0)
+	w = doCountRequest(r, http.MethodPost, "/api/stock-counts/commit", map[string]any{
 		"entries": []map[string]any{
-			{"product_id": p1.ID, "counted_qty": 7, "note": "Raf sayımı"},
-			{"barcode": "8690002", "counted_qty": 5, "note": "İlk sayım"},
+			{"barcode": b2, "counted_qty": 15, "expected_current_stock": 0, "note": "İlk sayım"},
+			{"product_id": p3.ID, "counted_qty": 0, "expected_current_stock": 25, "note": "Sıfırlama"},
 		},
 	})
-	req := httptest.NewRequest(http.MethodPost, "/api/stock-counts/commit", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
 	if w.Code != http.StatusCreated {
-		t.Fatalf("expected 201, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("initial+zero failed: %d %s", w.Code, w.Body.String())
+	}
+	if s, _ := services.ProductStock(db, p2.ID); !s.Equal(decimal.NewFromInt(15)) {
+		t.Fatalf("expected p2=15, got %s", s)
+	}
+	if s, _ := services.ProductStock(db, p3.ID); !s.Equal(decimal.Zero) {
+		t.Fatalf("expected p3=0, got %s", s)
 	}
 
-	s1, err := services.ProductStock(db, p1.ID)
-	if err != nil || !s1.Equal(decimal.NewFromInt(7)) {
-		t.Fatalf("expected p1 stock 7, got %s (err=%v)", s1.String(), err)
-	}
-	s2, err := services.ProductStock(db, p2.ID)
-	if err != nil || !s2.Equal(decimal.NewFromInt(5)) {
-		t.Fatalf("expected p2 stock 5, got %s (err=%v)", s2.String(), err)
+	// 5. Double commit with stale expected_current_stock -> 409 STALE_STOCK_PREVIEW
+	w = doCountRequest(r, http.MethodPost, "/api/stock-counts/commit", map[string]any{
+		"entries": []map[string]any{{"barcode": b2, "counted_qty": 15, "expected_current_stock": 0}},
+	})
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for stale double commit, got %d %s", w.Code, w.Body.String())
 	}
 
-	// Summary check
-	req = httptest.NewRequest(http.MethodGet, "/api/stock-counts/summary", nil)
-	w = httptest.NewRecorder()
-	r.ServeHTTP(w, req)
+	// 5b. Double commit with current expected_current_stock -> 0 new movements
+	w = doCountRequest(r, http.MethodPost, "/api/stock-counts/commit", map[string]any{
+		"entries": []map[string]any{{"barcode": b2, "counted_qty": 15, "expected_current_stock": 15}},
+	})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201 with 0 applied, got %d", w.Code)
+	}
+
+	// 6. Concurrent POS sale between preview (80) and commit -> 409 Conflict & rollback
+	if err := db.Create(&models.StockMovement{ProductID: p1.ID, Type: "out", Quantity: decimal.NewFromInt(2), Note: "POS satış: 1"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	w = doCountRequest(r, http.MethodPost, "/api/stock-counts/commit", map[string]any{
+		"entries": []map[string]any{
+			{"product_id": p2.ID, "counted_qty": 20, "expected_current_stock": 15},
+			{"product_id": p1.ID, "counted_qty": 80, "expected_current_stock": 80},
+		},
+	})
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on concurrent POS sale, got %d", w.Code)
+	}
+	// 8. Verify p2 was rolled back (still 15, not 20!)
+	if s, _ := services.ProductStock(db, p2.ID); !s.Equal(decimal.NewFromInt(15)) {
+		t.Fatalf("expected rollback of p2 to 15, got %s", s)
+	}
+
+	// Summary endpoint
+	w = doCountRequest(r, http.MethodGet, "/api/stock-counts/summary", nil)
 	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200 on summary, got %d", w.Code)
+		t.Fatalf("expected 200 summary, got %d", w.Code)
 	}
 }
