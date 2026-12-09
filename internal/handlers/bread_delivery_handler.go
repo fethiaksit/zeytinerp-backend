@@ -17,11 +17,13 @@ import (
 // Only stock movements created by this feature can be edited here.
 // POS sales and ordinary inventory movements stay untouched.
 const breadDeliveryPrefix = "EKMEK_GIRISI|"
+const breadReturnPrefix = "EKMEK_IADE|"
 
 type BreadDeliveryHandler struct { DB *gorm.DB }
 
 type breadDeliveryInput struct {
     ProductID uint
+    Operation string `json:"operation"`
     DeliveryDate string
     Quantity int64
     UnitPrice *decimal.Decimal `json:"unit_price"`
@@ -51,7 +53,10 @@ func isBreadProduct(p models.Product) bool {
 }
 
 func breadDeliveryResponse(row models.StockMovement) gin.H {
+    operation, prefix := "delivery", breadDeliveryPrefix
+    if row.Type == "out" { operation, prefix = "return", breadReturnPrefix }
     return gin.H{
+        "operation": operation,
         "id": row.ID,
         "product_id": row.ProductID,
         "product_name": row.Product.Name,
@@ -59,7 +64,7 @@ func breadDeliveryResponse(row models.StockMovement) gin.H {
         "quantity": row.Quantity.IntPart(),
         "unit_price": row.UnitPrice,
         "total_amount": row.UnitPrice.Mul(row.Quantity),
-        "note": strings.TrimPrefix(row.Note, breadDeliveryPrefix),
+        "note": strings.TrimPrefix(row.Note, prefix),
         "created_at": row.CreatedAt,
     }
 }
@@ -169,7 +174,7 @@ func (h *BreadDeliveryHandler) List(c *gin.Context) {
 
     var rows []models.StockMovement
     if err := h.DB.Preload("Product").
-        Where("movement_date >= ? AND movement_date < ? AND type = ? AND note LIKE ?", date, nextDay, "in", breadDeliveryPrefix+"%").
+        Where("movement_date >= ? AND movement_date < ? AND ((type = ? AND substr(note, 1, ?) = ?) OR (type = ? AND substr(note, 1, ?) = ?))", date, nextDay, "in", len(breadDeliveryPrefix), breadDeliveryPrefix, "out", len(breadReturnPrefix), breadReturnPrefix).
         Order("id desc").Find(&rows).Error; err != nil {
         handleDBError(c, err)
         return
@@ -209,13 +214,21 @@ func (h *BreadDeliveryHandler) Create(c *gin.Context) {
         fail(c, http.StatusBadRequest, "Önce ekmeğin alış fiyatını belirleyiniz.")
         return
     }
+    movementType, prefix := "in", breadDeliveryPrefix
+    switch req.Operation {
+    case "", "delivery":
+    case "return": movementType, prefix = "out", breadReturnPrefix
+    default:
+        fail(c, http.StatusBadRequest, "Geçersiz ekmek işlem türü.")
+        return
+    }
     movement := models.StockMovement{
         ProductID: product.ID,
         MovementDate: date,
-        Type: "in",
+        Type: movementType,
         Quantity: decimal.NewFromInt(req.Quantity),
         UnitPrice: unitPrice,
-        Note: breadDeliveryPrefix + note,
+        Note: prefix + note,
     }
     if err := h.DB.Create(&movement).Error; err != nil {
         handleDBError(c, err)
@@ -243,22 +256,24 @@ func (h *BreadDeliveryHandler) Update(c *gin.Context) {
 
     var movement models.StockMovement
     err = h.DB.Transaction(func(tx *gorm.DB) error {
-        if err := tx.Preload("Product").Where("id = ? AND type = ? AND note LIKE ?", id, "in", breadDeliveryPrefix+"%").
+        if err := tx.Preload("Product").Where("id = ? AND ((type = ? AND substr(note, 1, ?) = ?) OR (type = ? AND substr(note, 1, ?) = ?))", id, "in", len(breadDeliveryPrefix), breadDeliveryPrefix, "out", len(breadReturnPrefix), breadReturnPrefix).
             First(&movement).Error; err != nil {
             return err
         }
+        prefix := breadDeliveryPrefix
+        if movement.Type == "out" { prefix = breadReturnPrefix }
         if req.UnitPrice != nil {
             movement.UnitPrice = *req.UnitPrice
         }
         if err := tx.Model(&movement).Updates(map[string]interface{}{
             "quantity": decimal.NewFromInt(req.Quantity),
-            "note": breadDeliveryPrefix + note,
+            "note": prefix + note,
             "unit_price": movement.UnitPrice,
         }).Error; err != nil {
             return err
         }
         movement.Quantity = decimal.NewFromInt(req.Quantity)
-        movement.Note = breadDeliveryPrefix + note
+        movement.Note = prefix + note
         return nil
     })
     if errors.Is(err, gorm.ErrRecordNotFound) {

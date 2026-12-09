@@ -101,6 +101,19 @@ func TestBreadDeliveryCashierAndStockIntegration(t *testing.T) {
     if res.Code != http.StatusCreated { t.Fatalf("default price receipt: %d %s", res.Code, res.Body.String()) }
     var receipt struct { Data struct { Total decimal.Decimal `json:"total_amount"` } }
     if err := json.Unmarshal(res.Body.Bytes(), &receipt); err != nil || !receipt.Data.Total.Equal(decimal.NewFromInt(25)) { t.Fatalf("default total wrong: %s", res.Body.String()) }
+    res = call(http.MethodPost, "/api/bread-deliveries", cashierToken, map[string]interface{}{"ProductID":bread.ID,"DeliveryDate":"2026-12-07","Quantity":3,"operation":"return"})
+    if res.Code != http.StatusCreated { t.Fatalf("return: %d %s", res.Code, res.Body.String()) }
+    var returned struct { Data struct { ID uint; Operation string; Total decimal.Decimal `json:"total_amount"` } }
+    if err := json.Unmarshal(res.Body.Bytes(), &returned); err != nil || returned.Data.Operation != "return" || !returned.Data.Total.Equal(decimal.NewFromFloat(37.5)) { t.Fatalf("return response: %s", res.Body.String()) }
+    stock, err = services.ProductStock(db, bread.ID)
+    if err != nil || !stock.Equal(decimal.NewFromInt(13)) { t.Fatalf("return stock: %s %v", stock, err) }
+    res = call(http.MethodPut, "/api/bread-deliveries/"+decimal.NewFromInt(int64(returned.Data.ID)).String(), cashierToken, map[string]interface{}{"Quantity":1})
+    if res.Code != http.StatusOK { t.Fatalf("return edit: %d %s", res.Code, res.Body.String()) }
+    stock, err = services.ProductStock(db, bread.ID)
+    if err != nil || !stock.Equal(decimal.NewFromInt(15)) { t.Fatalf("edited return stock: %s %v", stock, err) }
+    res = call(http.MethodGet, "/api/bread-deliveries?date=2026-12-07", cashierToken, nil)
+    var daily struct { Data []struct { Operation string } }
+    if err := json.Unmarshal(res.Body.Bytes(), &daily); err != nil || len(daily.Data) != 2 || daily.Data[0].Operation != "return" { t.Fatalf("daily return list: %s", res.Body.String()) }
     // A cashier cannot change a normal POS/warehouse stock movement through the bread endpoint.
     unrelated := models.StockMovement{ProductID: bread.ID, MovementDate: bread.CreatedAt, Type: "in", Quantity: decimal.NewFromInt(2), Note: "Normal stok"}
     if err := db.Create(&unrelated).Error; err != nil { t.Fatal(err) }
