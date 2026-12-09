@@ -15,4 +15,5 @@ func RegisterBreadDeliveryRoutes(api *gin.RouterGroup, db *gorm.DB) {
     api.PUT("/bread-deliveries/products/:id/price", middleware.RequireRole("admin", "cashier", "warehouse"), handler.UpdatePurchasePrice)
     api.POST("/bread-deliveries", middleware.RequireRole("admin", "cashier", "warehouse"), handler.Create)
     api.PUT("/bread-deliveries/:id", middleware.RequireRole("admin", "cashier", "warehouse"), handler.Update)
+    api.DELETE("/bread-deliveries/:id", middleware.RequireRole("admin", "cashier", "warehouse"), handler.Delete)
 }
