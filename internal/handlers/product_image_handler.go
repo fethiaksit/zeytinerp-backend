@@ -124,14 +124,8 @@ func validWebPHeader(data []byte) bool {
 	return width > 0 && height > 0 && width <= 10000 && height <= 10000
 }
 
-func downloadProductImage(raw string) ([]byte, string, error) {
+func downloadProductImageWithClient(raw string, client *http.Client) ([]byte, string, error) {
 	if err := validateImageSource(raw); err != nil { return nil, "", err }
-	transport := &http.Transport{Proxy: nil, DialContext: imageDial, TLSHandshakeTimeout: 5 * time.Second, DisableKeepAlives: true}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 3 { return errors.New("Görsel indirilemedi.") }
-		return validateImageSource(req.URL.String())
-	}}
 	request, err := http.NewRequest(http.MethodGet, raw, nil)
 	if err != nil { return nil, "", errors.New("Geçersiz görsel URL'si.") }
 	response, err := client.Do(request)
@@ -144,6 +138,16 @@ func downloadProductImage(raw string) ([]byte, string, error) {
 	ext, err := validateDownloadedImage(data)
 	if err != nil { return nil, "", err }
 	return data, ext, nil
+}
+
+func downloadProductImage(raw string) ([]byte, string, error) {
+	transport := &http.Transport{Proxy: nil, DialContext: imageDial, TLSHandshakeTimeout: 5 * time.Second, DisableKeepAlives: true}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 { return errors.New("Görsel indirilemedi.") }
+		return validateImageSource(req.URL.String())
+	}}
+	return downloadProductImageWithClient(raw, client)
 }
 
 func saveProductImageBytes(h *ProductHandler, product *models.Product, data []byte, ext, source string) (productResponse, error) {
@@ -210,6 +214,27 @@ func (h *ProductHandler) UploadImage(c *gin.Context) {
 	if err != nil { fail(c, http.StatusBadRequest, err.Error()); return }
 	source := "upload:" + filepath.Base(strings.TrimSpace(fileHeader.Filename))
 	result, err := saveProductImageBytes(h, &product, data, ext, source)
+	if err != nil { handleDBError(c, err); return }
+	ok(c, result)
+}
+
+func (h *ProductHandler) RemoveImage(c *gin.Context) {
+	id, valid := parseID(c)
+	if !valid { return }
+	var product models.Product
+	if err := h.DB.First(&product, id).Error; err != nil { handleDBError(c, err); return }
+	oldURL := product.ImageURL
+	if err := h.DB.Model(&product).Updates(map[string]any{"image_url": "", "image_source_url": ""}).Error; err != nil {
+		handleDBError(c, err)
+		return
+	}
+	if imageFileName.MatchString(strings.TrimPrefix(oldURL, "/api/product-images/")) && strings.HasPrefix(oldURL, "/api/product-images/") {
+		var uses int64
+		if h.DB.Model(&models.Product{}).Where("image_url = ?", oldURL).Count(&uses).Error == nil && uses == 0 {
+			_ = os.Remove(filepath.Join(productImageDir, filepath.Base(oldURL)))
+		}
+	}
+	result, err := h.toResponse(product)
 	if err != nil { handleDBError(c, err); return }
 	ok(c, result)
 }
