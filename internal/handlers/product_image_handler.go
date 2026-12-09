@@ -124,14 +124,8 @@ func validWebPHeader(data []byte) bool {
 	return width > 0 && height > 0 && width <= 10000 && height <= 10000
 }
 
-func downloadProductImage(raw string) ([]byte, string, error) {
+func downloadProductImageWithClient(raw string, client *http.Client) ([]byte, string, error) {
 	if err := validateImageSource(raw); err != nil { return nil, "", err }
-	transport := &http.Transport{Proxy: nil, DialContext: imageDial, TLSHandshakeTimeout: 5 * time.Second, DisableKeepAlives: true}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 3 { return errors.New("Görsel indirilemedi.") }
-		return validateImageSource(req.URL.String())
-	}}
 	request, err := http.NewRequest(http.MethodGet, raw, nil)
 	if err != nil { return nil, "", errors.New("Geçersiz görsel URL'si.") }
 	response, err := client.Do(request)
@@ -146,6 +140,44 @@ func downloadProductImage(raw string) ([]byte, string, error) {
 	return data, ext, nil
 }
 
+func downloadProductImage(raw string) ([]byte, string, error) {
+	transport := &http.Transport{Proxy: nil, DialContext: imageDial, TLSHandshakeTimeout: 5 * time.Second, DisableKeepAlives: true}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 { return errors.New("Görsel indirilemedi.") }
+		return validateImageSource(req.URL.String())
+	}}
+	return downloadProductImageWithClient(raw, client)
+}
+
+func saveProductImageBytes(h *ProductHandler, product *models.Product, data []byte, ext, source string) (productResponse, error) {
+	if err := os.MkdirAll(productImageDir, 0755); err != nil {
+		return productResponse{}, errors.New("Görsel kaydedilemedi.")
+	}
+	random := make([]byte, 16)
+	if _, err := rand.Read(random); err != nil {
+		return productResponse{}, errors.New("Görsel kaydedilemedi.")
+	}
+	filename := fmt.Sprintf("product-%d-%s%s", product.ID, hex.EncodeToString(random), ext)
+	path := filepath.Join(productImageDir, filename)
+	if err := os.WriteFile(path, data, 0644); err != nil {
+		return productResponse{}, errors.New("Görsel kaydedilemedi.")
+	}
+	oldURL := product.ImageURL
+	newURL := "/api/product-images/" + filename
+	if err := h.DB.Model(product).Updates(map[string]any{"image_url": newURL, "image_source_url": source}).Error; err != nil {
+		_ = os.Remove(path)
+		return productResponse{}, err
+	}
+	if imageFileName.MatchString(strings.TrimPrefix(oldURL, "/api/product-images/")) && strings.HasPrefix(oldURL, "/api/product-images/") {
+		var uses int64
+		if h.DB.Model(&models.Product{}).Where("image_url = ?", oldURL).Count(&uses).Error == nil && uses == 0 {
+			_ = os.Remove(filepath.Join(productImageDir, filepath.Base(oldURL)))
+		}
+	}
+	return h.toResponse(*product)
+}
+
 func (h *ProductHandler) ImportImage(c *gin.Context) {
 	id, valid := parseID(c)
 	if !valid { return }
@@ -157,16 +189,42 @@ func (h *ProductHandler) ImportImage(c *gin.Context) {
 	if err := validateImageSource(source); err != nil { fail(c, http.StatusBadRequest, err.Error()); return }
 	data, ext, err := downloadProductImage(source)
 	if err != nil { fail(c, http.StatusBadRequest, err.Error()); return }
-	if err := os.MkdirAll(productImageDir, 0755); err != nil { fail(c, http.StatusInternalServerError, "Görsel kaydedilemedi."); return }
-	random := make([]byte, 16)
-	if _, err := rand.Read(random); err != nil { fail(c, http.StatusInternalServerError, "Görsel kaydedilemedi."); return }
-	filename := fmt.Sprintf("product-%d-%s%s", id, hex.EncodeToString(random), ext)
-	path := filepath.Join(productImageDir, filename)
-	if err := os.WriteFile(path, data, 0644); err != nil { fail(c, http.StatusInternalServerError, "Görsel kaydedilemedi."); return }
+	result, err := saveProductImageBytes(h, &product, data, ext, source)
+	if err != nil { handleDBError(c, err); return }
+	ok(c, result)
+}
+
+func (h *ProductHandler) UploadImage(c *gin.Context) {
+	id, valid := parseID(c)
+	if !valid { return }
+	var product models.Product
+	if err := h.DB.First(&product, id).Error; err != nil { handleDBError(c, err); return }
+	fileHeader, err := c.FormFile("file")
+	if err != nil { fail(c, http.StatusBadRequest, "Görsel dosyası gereklidir."); return }
+	if fileHeader.Size <= 0 || fileHeader.Size > maxProductImageSize {
+		fail(c, http.StatusBadRequest, "Görsel boyutu 1B ile 5MB arasında olmalıdır.")
+		return
+	}
+	file, err := fileHeader.Open()
+	if err != nil { fail(c, http.StatusBadRequest, "Görsel dosyası okunamadı."); return }
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxProductImageSize+1))
+	if err != nil { fail(c, http.StatusBadRequest, "Görsel dosyası okunamadı."); return }
+	ext, err := validateDownloadedImage(data)
+	if err != nil { fail(c, http.StatusBadRequest, err.Error()); return }
+	source := "upload:" + filepath.Base(strings.TrimSpace(fileHeader.Filename))
+	result, err := saveProductImageBytes(h, &product, data, ext, source)
+	if err != nil { handleDBError(c, err); return }
+	ok(c, result)
+}
+
+func (h *ProductHandler) RemoveImage(c *gin.Context) {
+	id, valid := parseID(c)
+	if !valid { return }
+	var product models.Product
+	if err := h.DB.First(&product, id).Error; err != nil { handleDBError(c, err); return }
 	oldURL := product.ImageURL
-	newURL := "/api/product-images/" + filename
-	if err := h.DB.Model(&product).Updates(map[string]any{"image_url": newURL, "image_source_url": source}).Error; err != nil {
-		_ = os.Remove(path)
+	if err := h.DB.Model(&product).Updates(map[string]any{"image_url": "", "image_source_url": ""}).Error; err != nil {
 		handleDBError(c, err)
 		return
 	}
