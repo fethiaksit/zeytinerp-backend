@@ -19,6 +19,7 @@ func RegisterProductRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	api.GET("/products/:id", handler.Get)
 	api.PUT("/products/:id", handler.Update)
 	api.POST("/products/:id/image-from-url", handler.ImportImage)
+	api.POST("/products/:id/image-upload", handler.UploadImage)
 	api.PUT("/products/:id/favorite", handler.ToggleFavorite)
 	api.DELETE("/products/:id", handler.Delete)
 	api.GET("/products/:id/stock", handler.Stock)

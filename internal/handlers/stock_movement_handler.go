@@ -142,7 +142,11 @@ func (r stockMovementRequest) toModel() (models.StockMovement, error) {
 		return models.StockMovement{}, errInvalidType("type")
 	}
 
-	if err := positiveDecimal(r.Quantity, "quantity"); err != nil {
+	if normalizedType == "correction" {
+		if r.Quantity.IsZero() {
+			return models.StockMovement{}, errRequired("quantity")
+		}
+	} else if err := positiveDecimal(r.Quantity, "quantity"); err != nil {
 		return models.StockMovement{}, err
 	}
 	if err := notNegativeDecimal(r.UnitPrice, "unit_price"); err != nil {
