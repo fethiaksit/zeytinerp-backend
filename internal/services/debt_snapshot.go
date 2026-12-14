@@ -213,7 +213,6 @@ func debtSnapshotFinancialDebts(db *gorm.DB, date time.Time) ([]DebtSnapshotFina
 						SELECT SUM(i.amount)
 						FROM financial_debt_installments i
 						WHERE i.financial_debt_id = fd.id
-						AND i.due_date <= ?
 					), 0)
 					ELSE fd.total_amount
 				END
@@ -236,7 +235,6 @@ func debtSnapshotFinancialDebts(db *gorm.DB, date time.Time) ([]DebtSnapshotFina
 					SELECT SUM(i.amount)
 					FROM financial_debt_installments i
 					WHERE i.financial_debt_id = fd.id
-					AND i.due_date <= ?
 				), 0)
 				ELSE fd.total_amount
 			END
@@ -246,9 +244,9 @@ func debtSnapshotFinancialDebts(db *gorm.DB, date time.Time) ([]DebtSnapshotFina
 				WHERE p.financial_debt_id = fd.id
 				AND p.payment_date <= ?
 			), 0)
-		) <> 0
+		) > 0
 		ORDER BY fd.end_date ASC, fd.id DESC
-	`, date, date, date, date, date).Scan(&rows).Error; err != nil {
+	`, date, date, date).Scan(&rows).Error; err != nil {
 		return nil, decimal.Zero, decimal.Zero, decimal.Zero, err
 	}
 
