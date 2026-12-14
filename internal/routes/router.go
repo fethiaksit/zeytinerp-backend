@@ -66,6 +66,7 @@ func SetupRouter(db *gorm.DB, jwtSecret string, corsAllowedOrigins []string) *gi
 	RegisterStockMovementRoutes(api, db)
 	RegisterBreadDeliveryRoutes(api, db)
 	RegisterShortageRoutes(api, db)
+	RegisterOrderReminderRoutes(api, db)
 	RegisterSaleRoutes(api, db)
 	RegisterCustomerRoutes(api, db)
 	RegisterCustomerTransactionRoutes(api, db)
