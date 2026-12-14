@@ -325,7 +325,7 @@ func (h *DashboardHandler) salesRevenueBetween(start, end time.Time) (decimal.De
 
 func (h *DashboardHandler) cashRevenueBetween(start, end time.Time) (decimal.Decimal, error) {
 	return dashboardDecimal(h.DB, `
-		SELECT COALESCE(SUM(cash_amount + pos_amount + qr_amount), 0)::text
+		SELECT COALESCE(SUM(cash_amount + pos_amount), 0)::text
 		FROM daily_cash_reports
 		WHERE report_date >= ? AND report_date < ?
 	`, start, end)
