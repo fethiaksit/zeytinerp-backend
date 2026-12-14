@@ -149,17 +149,16 @@ func (h *ShortageHandler) Update(c *gin.Context) {
 		handleDBError(c, err)
 		return
 	}
-	if item.Status == "received" {
-		fail(c, http.StatusConflict, "Gelen ürünü düzenlemek için önce tekrar açın.")
+	if req.Quantity <= item.ReceivedQuantity || item.Status == "received" {
+		fail(c, http.StatusConflict, "İstenen adet gelen adetten büyük olmalıdır; tamamlanan kaydı önce tekrar açın.")
 		return
 	}
-	if err := h.DB.Model(&item).Updates(map[string]interface{}{
+	result := h.DB.Model(&item).Where("received_quantity = ? AND status = ?", item.ReceivedQuantity, item.Status).Updates(map[string]interface{}{
 		"product_id": productID, "product_name": name, "quantity": req.Quantity,
 		"note": note, "updated_at": time.Now(),
-	}).Error; err != nil {
-		handleDBError(c, err)
-		return
-	}
+	})
+	if result.Error != nil { handleDBError(c, result.Error); return }
+	if result.RowsAffected == 0 { fail(c, http.StatusConflict, "Kayıt değişti, yenileyip tekrar deneyin."); return }
 	if err := h.DB.First(&item, id).Error; err != nil {
 		handleDBError(c, err)
 		return
@@ -174,6 +173,7 @@ func (h *ShortageHandler) SetStatus(c *gin.Context) {
 	}
 	var req struct {
 		Status string `json:"status"`
+		ReceivedQuantity *int64 `json:"received_quantity"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		fail(c, http.StatusBadRequest, "Durum bilgisi okunamadı.")
@@ -188,17 +188,35 @@ func (h *ShortageHandler) SetStatus(c *gin.Context) {
 		handleDBError(c, err)
 		return
 	}
+	received := item.ReceivedQuantity
+	status := req.Status
+	if req.ReceivedQuantity != nil {
+		if req.Status != "received" || *req.ReceivedQuantity < 1 || item.Status == "received" || *req.ReceivedQuantity > item.Quantity - received {
+			fail(c, http.StatusBadRequest, "Gelen adet 1 ile kalan adet arasında olmalıdır.")
+			return
+		}
+		received += *req.ReceivedQuantity
+	} else if status == "received" {
+		fail(c, http.StatusBadRequest, "Gelen adet zorunludur.")
+		return
+	} else if item.Status == "received" {
+		// Explicit reopening resets the completed receipt count.
+		received = 0
+	}
 	var receivedAt *time.Time
-	if req.Status == "received" {
+	if received == item.Quantity {
+		status = "received"
 		now := time.Now()
 		receivedAt = &now
+	} else if req.Status == "received" {
+		status = "ordered"
 	}
-	if err := h.DB.Model(&item).Updates(map[string]interface{}{
-		"status": req.Status, "received_at": receivedAt, "updated_at": time.Now(),
-	}).Error; err != nil {
-		handleDBError(c, err)
-		return
-	}
+	result := h.DB.Model(&item).Where("received_quantity = ? AND status = ? AND quantity = ?", item.ReceivedQuantity, item.Status, item.Quantity).Updates(map[string]interface{}{
+		"status": status, "received_quantity": received, "received_at": receivedAt, "updated_at": time.Now(),
+	})
+	if result.Error != nil { handleDBError(c, result.Error); return }
+	if result.RowsAffected == 0 { fail(c, http.StatusConflict, "Kayıt değişti, yenileyip tekrar deneyin."); return }
+	item = models.ShortageItem{}
 	if err := h.DB.First(&item, id).Error; err != nil {
 		handleDBError(c, err)
 		return

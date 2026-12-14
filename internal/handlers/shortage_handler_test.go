@@ -61,10 +61,15 @@ func TestShortageManualLifecycle(t *testing.T) {
 	if err := json.Unmarshal(resp["data"], &item); err != nil { t.Fatal(err) }
 	if item.ProductName != "Koli Yumurta" || item.Status != "pending" || item.Quantity != 3 { t.Fatalf("created: %+v", item) }
 	shortageRequest(t, r, http.MethodPatch, fmt.Sprintf("/shortages/%d/status", item.ID), `{"status":"ordered"}`, 200)
-	shortageRequest(t, r, http.MethodPatch, fmt.Sprintf("/shortages/%d/status", item.ID), `{"status":"received"}`, 200)
+	shortageRequest(t, r, http.MethodPatch, fmt.Sprintf("/shortages/%d/status", item.ID), `{"status":"received","received_quantity":1}`, 200)
+	shortageRequest(t, r, http.MethodPatch, fmt.Sprintf("/shortages/%d/status", item.ID), `{"status":"received","received_quantity":3}`, 400)
+	var partial models.ShortageItem
+	if err := db.First(&partial, item.ID).Error; err != nil { t.Fatal(err) }
+	if partial.ReceivedQuantity != 1 || partial.Status != "ordered" { t.Fatalf("partial: %+v", partial) }
+	shortageRequest(t, r, http.MethodPatch, fmt.Sprintf("/shortages/%d/status", item.ID), `{"status":"received","received_quantity":2}`, 200)
 	var got models.ShortageItem
 	if err := db.First(&got, item.ID).Error; err != nil { t.Fatal(err) }
-	if got.Status != "received" || got.ReceivedAt == nil { t.Fatalf("status: %+v", got) }
+	if got.Status != "received" || got.ReceivedAt == nil || got.ReceivedQuantity != 3 { t.Fatalf("status: %+v", got) }
 	shortageRequest(t, r, http.MethodPut, fmt.Sprintf("/shortages/%d", item.ID), `{"product_name":"Yumurta","quantity":5}`, 409)
 	open := shortageRequest(t, r, http.MethodGet, "/shortages", "", 200)
 	var active []models.ShortageItem
@@ -73,7 +78,7 @@ func TestShortageManualLifecycle(t *testing.T) {
 	shortageRequest(t, r, http.MethodPatch, fmt.Sprintf("/shortages/%d/status", item.ID), `{"status":"pending"}`, 200)
 	got = models.ShortageItem{} // Read into a fresh model so prior pointer values cannot persist.
 	if err := db.First(&got, item.ID).Error; err != nil { t.Fatal(err) }
-	if got.ReceivedAt != nil { t.Fatal("reopened item retained received_at") }
+	if got.ReceivedAt != nil || got.ReceivedQuantity != 0 { t.Fatal("reopened item retained received_at") }
 }
 
 func TestShortageCatalogAndValidation(t *testing.T) {
